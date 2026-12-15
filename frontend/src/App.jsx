@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   FileText,
   Pencil,
@@ -20,105 +20,214 @@ import WhiteboardEditor from "./WhiteboardEditor";
 import DocumentEditor from "./DocumentEditor";
 import AuthPage from "./AuthPage.jsx";
 
-const API =
-  import.meta.env.VITE_API_URL || "http://localhost:5001";
+const API = (
+  import.meta.env.VITE_API_URL || "http://localhost:5000"
+).replace(/\/$/, "");
 
-const DEFAULT_ITEMS = [
-  {
-    id: 1,
-    title: "Project Planning",
-    type: "Document",
-    updated: "Just now",
-    color: "blue",
-  },
-  {
-    id: 2,
-    title: "Product Brainstorm",
-    type: "Whiteboard",
-    updated: "Yesterday",
-    color: "purple",
-  },
-  {
-    id: 3,
-    title: "Meeting Notes",
-    type: "Document",
-    updated: "2 days ago",
-    color: "green",
-  },
-];
+async function apiRequest(path, options = {}) {
+  const requestOptions = {
+    credentials: "include",
+    ...options,
+  };
+
+  if (options.body !== undefined) {
+    requestOptions.headers = {
+      "Content-Type": "application/json",
+      ...options.headers,
+    };
+    requestOptions.body = JSON.stringify(options.body);
+  }
+
+  const response = await fetch(`${API}${path}`, requestOptions);
+  const data = await response.json();
+
+  if (!response.ok) {
+    throw new Error(data.message || `Request failed (${response.status}).`);
+  }
+
+  return data;
+}
+
+function formatUpdatedAt(value) {
+  const timestamp = new Date(value).getTime();
+  if (!Number.isFinite(timestamp)) return "just now";
+
+  const elapsedMinutes = Math.max(
+    0,
+    Math.floor((Date.now() - timestamp) / 60000)
+  );
+  if (elapsedMinutes < 1) return "just now";
+  if (elapsedMinutes < 60) return `${elapsedMinutes} min ago`;
+
+  const elapsedHours = Math.floor(elapsedMinutes / 60);
+  if (elapsedHours < 24) return `${elapsedHours} hr ago`;
+
+  const elapsedDays = Math.floor(elapsedHours / 24);
+  return elapsedDays === 1 ? "yesterday" : `${elapsedDays} days ago`;
+}
 
 // --------------------------------------------------
 // ORIGINAL WORKSPACE DASHBOARD
 // --------------------------------------------------
 
 function Workspace({ user }) {
-  const [items, setItems] = useState(() => {
-    try {
-      const savedItems = localStorage.getItem("workspace-items");
-
-      if (savedItems !== null) {
-        const parsedItems = JSON.parse(savedItems);
-
-        if (Array.isArray(parsedItems)) {
-          return parsedItems;
-        }
-      }
-    } catch (error) {
-      console.error("Error loading workspace items:", error);
-    }
-
-    return DEFAULT_ITEMS;
-  });
-
+  const [items, setItems] = useState([]);
+  const [itemsLoading, setItemsLoading] = useState(true);
+  const [workspaceError, setWorkspaceError] = useState("");
   const [selectedDocument, setSelectedDocument] = useState(null);
   const [selectedWhiteboard, setSelectedWhiteboard] = useState(null);
+  const [openingItemId, setOpeningItemId] = useState(null);
   const [activeTab, setActiveTab] = useState("All");
   const [search, setSearch] = useState("");
+  const [sortOrder, setSortOrder] = useState("recent");
+  const searchInputRef = useRef(null);
 
   useEffect(() => {
-    try {
-      localStorage.setItem(
-        "workspace-items",
-        JSON.stringify(items)
-      );
-    } catch (error) {
-      console.error("Error saving workspace items:", error);
-    }
-  }, [items]);
-
-  // Create a document or whiteboard.
-  const createItem = (type) => {
-    const newItem = {
-      id: Date.now(),
-      title:
-        type === "Document"
-          ? "Untitled Document"
-          : "Untitled Whiteboard",
-      type,
-      updated: "Just now",
-      color: type === "Document" ? "blue" : "purple",
+    const handleShortcut = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        searchInputRef.current?.focus();
+      }
     };
 
-    setItems((previous) => [newItem, ...previous]);
+    window.addEventListener("keydown", handleShortcut);
+    return () => window.removeEventListener("keydown", handleShortcut);
+  }, []);
 
-    if (type === "Document") {
-      setSelectedDocument(newItem);
-    } else {
-      setSelectedWhiteboard(newItem);
+  useEffect(() => {
+    let active = true;
+
+    apiRequest("/api/workspace/items")
+      .then(({ items: savedItems }) => {
+        if (active) setItems(savedItems);
+      })
+      .catch((error) => {
+        if (active) setWorkspaceError(error.message);
+      })
+      .finally(() => {
+        if (active) setItemsLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [user.id]);
+
+  const replaceItem = (item) => {
+    setItems((previous) =>
+      previous.map((entry) => (entry.id === item.id ? item : entry))
+    );
+    setSelectedDocument((previous) =>
+      previous?.id === item.id ? item : previous
+    );
+    setSelectedWhiteboard((previous) =>
+      previous?.id === item.id ? item : previous
+    );
+  };
+
+  const saveItem = async (itemId, updates) => {
+    const { item } = await apiRequest(
+      `/api/workspace/items/${encodeURIComponent(itemId)}`,
+      { method: "PATCH", body: updates }
+    );
+    replaceItem(item);
+    setWorkspaceError("");
+    return item;
+  };
+
+  // Create a document or whiteboard.
+  const createItem = async (type) => {
+    try {
+      const { item } = await apiRequest("/api/workspace/items", {
+        method: "POST",
+        body: {
+          title:
+            type === "Document"
+              ? "Untitled Document"
+              : "Untitled Whiteboard",
+          type,
+        },
+      });
+
+      setItems((previous) => [item, ...previous]);
+      setWorkspaceError("");
+
+      if (type === "Document") {
+        setSelectedDocument(item);
+      } else {
+        setSelectedWhiteboard(item);
+      }
+    } catch (error) {
+      setWorkspaceError(error.message);
     }
   };
 
   // Search and filter workspace items.
-  const filteredItems = items.filter((item) => {
-    const matchesTab =
-      activeTab === "All" || item.type === activeTab;
+  const filteredItems = items
+    .filter((item) => {
+      const matchesTab =
+        activeTab === "All" ||
+        activeTab === "Recent" ||
+        (activeTab === "Starred"
+          ? item.isStarred
+          : item.type === activeTab);
 
-    const matchesSearch = item.title
-      .toLowerCase()
-      .includes(search.toLowerCase());
+      const matchesSearch = item.title
+        .toLowerCase()
+        .includes(search.toLowerCase());
 
-    return matchesTab && matchesSearch;
-  });
+      return matchesTab && matchesSearch;
+    })
+    .sort((first, second) =>
+      sortOrder === "name"
+        ? first.title.localeCompare(second.title)
+        : new Date(second.updatedAt).getTime() -
+          new Date(first.updatedAt).getTime()
+    );
+
+  const toggleStarred = async (item) => {
+    try {
+      await saveItem(item.id, { isStarred: !item.isStarred });
+    } catch (error) {
+      setWorkspaceError(error.message);
+    }
+  };
+
+  const deleteItem = async (itemId) => {
+    try {
+      await apiRequest(
+        `/api/workspace/items/${encodeURIComponent(itemId)}`,
+        { method: "DELETE" }
+      );
+      setItems((previous) =>
+        previous.filter((entry) => entry.id !== itemId)
+      );
+      setWorkspaceError("");
+    } catch (error) {
+      setWorkspaceError(error.message);
+    }
+  };
+
+  const openItem = async (item) => {
+    setWorkspaceError("");
+
+    if (item.type === "Whiteboard") {
+      setSelectedWhiteboard(item);
+      return;
+    }
+
+    setOpeningItemId(item.id);
+    try {
+      const { item: document } = await apiRequest(
+        `/api/workspace/items/${encodeURIComponent(item.id)}`
+      );
+      setSelectedDocument(document);
+    } catch (error) {
+      setWorkspaceError(error.message);
+    } finally {
+      setOpeningItemId(null);
+    }
+  };
 
   // Open the document editor.
   if (selectedDocument) {
@@ -126,23 +235,15 @@ function Workspace({ user }) {
       <DocumentEditor
         document={selectedDocument}
         onBack={() => setSelectedDocument(null)}
-        onTitleChange={(newTitle) => {
-          setItems((previous) =>
-            previous.map((item) =>
-              item.id === selectedDocument.id
-                ? { ...item, title: newTitle }
-                : item
-            )
-          );
-
-          setSelectedDocument((previous) =>
-            previous
-              ? { ...previous, title: newTitle }
-              : previous
-          );
-        }}
+        onSave={(title, content) =>
+          saveItem(selectedDocument.id, { title, content })
+        }
       />
     );
+  }
+
+  if (openingItemId) {
+    return <div style={{ padding: 30 }}>Loading document from database...</div>;
   }
 
   // Open the whiteboard editor.
@@ -152,20 +253,13 @@ function Workspace({ user }) {
         document={selectedWhiteboard}
         currentUser={user}
         onBack={() => setSelectedWhiteboard(null)}
-        onTitleChange={(newTitle) => {
-          setItems((previous) =>
-            previous.map((item) =>
-              item.id === selectedWhiteboard.id
-                ? { ...item, title: newTitle }
-                : item
-            )
-          );
-
-          setSelectedWhiteboard((previous) =>
-            previous
-              ? { ...previous, title: newTitle }
-              : previous
-          );
+        onTitleChange={async (newTitle) => {
+          try {
+            await saveItem(selectedWhiteboard.id, { title: newTitle });
+          } catch (error) {
+            setWorkspaceError(error.message);
+            throw error;
+          }
         }}
       />
     );
@@ -224,18 +318,20 @@ function Workspace({ user }) {
           </button>
 
           <button
-            className="nav-item"
-            onClick={() => setActiveTab("All")}
+            className={`nav-item ${
+              activeTab === "Recent" ? "active" : ""
+            }`}
+            onClick={() => setActiveTab("Recent")}
           >
             <Clock3 size={18} />
             <span>Recent activity</span>
           </button>
 
           <button
-            className="nav-item"
-            onClick={() =>
-              alert("Starred items will be added in a later update.")
-            }
+            className={`nav-item ${
+              activeTab === "Starred" ? "active" : ""
+            }`}
+            onClick={() => setActiveTab("Starred")}
           >
             <Star size={18} />
             <span>Starred</span>
@@ -293,6 +389,12 @@ function Workspace({ user }) {
         </header>
 
         <section className="page-content">
+          {workspaceError && (
+            <div className="workspace-error" role="alert">
+              {workspaceError}
+            </div>
+          )}
+
           <div className="welcome-row">
             <div>
               <div className="eyebrow">
@@ -372,13 +474,16 @@ function Workspace({ user }) {
             <div className="search-box">
               <Search size={17} />
               <input
+                ref={searchInputRef}
                 type="text"
                 placeholder="Search your workspace..."
                 value={search}
                 onChange={(event) =>
                   setSearch(event.target.value)
                 }
+                aria-label="Search your workspace"
               />
+              <kbd className="search-shortcut">Ctrl K</kbd>
             </div>
           </div>
 
@@ -388,7 +493,10 @@ function Workspace({ user }) {
                 <button
                   key={tab}
                   className={`tab ${
-                    activeTab === tab ? "selected" : ""
+                    activeTab === tab ||
+                    (tab === "All" && activeTab === "Recent")
+                      ? "selected"
+                      : ""
                   }`}
                   onClick={() => setActiveTab(tab)}
                 >
@@ -413,21 +521,30 @@ function Workspace({ user }) {
               <FolderOpen size={16} />
               {filteredItems.length} items
             </div>
+            <label className="sort-control">
+              <span>Sort</span>
+              <select
+                aria-label="Sort workspace items"
+                value={sortOrder}
+                onChange={(event) => setSortOrder(event.target.value)}
+              >
+                <option value="recent">Recently added</option>
+                <option value="name">Name A–Z</option>
+              </select>
+            </label>
           </div>
 
-          {filteredItems.length > 0 ? (
+          {itemsLoading ? (
+            <div className="empty-state" role="status">
+              <h3>Loading your workspace…</h3>
+            </div>
+          ) : filteredItems.length > 0 ? (
             <div className="items-grid">
               {filteredItems.map((item) => (
                 <article
                   className="item-card"
                   key={item.id}
-                  onClick={() => {
-                    if (item.type === "Document") {
-                      setSelectedDocument(item);
-                    } else {
-                      setSelectedWhiteboard(item);
-                    }
-                  }}
+                  onClick={() => openItem(item)}
                   style={{ cursor: "pointer" }}
                 >
                   <div className={`item-preview ${item.color}`}>
@@ -436,6 +553,29 @@ function Workspace({ user }) {
                       <span></span>
                       <span></span>
                     </div>
+                    <button
+                      type="button"
+                      className={`item-star ${
+                        item.isStarred ? "starred" : ""
+                      }`}
+                      title={
+                        item.isStarred
+                          ? "Remove from starred"
+                          : "Add to starred"
+                      }
+                      aria-label={
+                        item.isStarred
+                          ? `Remove ${item.title} from starred`
+                          : `Add ${item.title} to starred`
+                      }
+                      aria-pressed={Boolean(item.isStarred)}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        toggleStarred(item);
+                      }}
+                    >
+                      <Star size={16} />
+                    </button>
 
                     {item.type === "Document" ? (
                       <div className="document-preview">
@@ -475,7 +615,7 @@ function Workspace({ user }) {
                         {item.title}
                       </strong>
                       <span>
-                        {item.type} · Updated {item.updated}
+                        {item.type} · Updated {formatUpdatedAt(item.updatedAt)}
                       </span>
                     </div>
 
@@ -491,11 +631,7 @@ function Workspace({ user }) {
                         );
 
                         if (confirmed) {
-                          setItems((previous) =>
-                            previous.filter(
-                              (entry) => entry.id !== item.id
-                            )
-                          );
+                          deleteItem(item.id);
                         }
                       }}
                     >
@@ -512,7 +648,9 @@ function Workspace({ user }) {
               </div>
               <h3>No items found</h3>
               <p>
-                Try a different search or create something new.
+                {activeTab === "Starred" && !search
+                  ? "Star a document or whiteboard to keep it close at hand."
+                  : "Try a different search or create something new."}
               </p>
             </div>
           )}

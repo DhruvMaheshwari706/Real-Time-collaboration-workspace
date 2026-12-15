@@ -27,6 +27,12 @@
   background: transparent;
 }
 
+.wb-title-save-status {
+  flex-shrink: 0;
+  color: #647568;
+  font-size: 11px;
+}
+
 .wb-title-input:hover,
 .wb-title-input:focus {
   border-color: #cbd5e1;

@@ -38,6 +38,7 @@ export default function WhiteboardEditor({ document, currentUser, onBack, onTitl
   const [title, setTitle] = useState(document.title || "Untitled Whiteboard");
   const [tool, setTool] = useState("pen"); // "select" | "pen" | "rect" | "circle" | "note"
   const [color, setColor] = useState("#2563eb");
+  const [titleSaveStatus, setTitleSaveStatus] = useState("");
   const [elements, setElements] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [editingNoteId, setEditingNoteId] = useState(null);
@@ -70,6 +71,18 @@ export default function WhiteboardEditor({ document, currentUser, onBack, onTitl
   useEffect(() => {
     setTitle(document.title || "Untitled Whiteboard");
   }, [document.id, document.title]);
+
+  const saveTitle = async () => {
+    setTitleSaveStatus("Saving...");
+
+    try {
+      await onTitleChange?.(title);
+      setTitleSaveStatus("Saved");
+    } catch (error) {
+      console.error("Unable to save whiteboard title:", error);
+      setTitleSaveStatus("Unable to save title");
+    }
+  };
 
   // Spacebar shortcut for panning
   useEffect(() => {
@@ -582,10 +595,14 @@ export default function WhiteboardEditor({ document, currentUser, onBack, onTitl
           value={title}
           onChange={(e) => {
             setTitle(e.target.value);
-            onTitleChange?.(e.target.value);
+            setTitleSaveStatus("Unsaved changes");
           }}
+          onBlur={saveTitle}
           aria-label="Whiteboard title"
         />
+        <span className="wb-title-save-status" role="status">
+          {titleSaveStatus}
+        </span>
 
         <div className="wb-actions">
           <div className="wb-presence-row" title="Active collaborators on this board">

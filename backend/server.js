@@ -9,6 +9,7 @@ import session from "express-session";
 import MongoStore from "connect-mongo";
 import cors from "cors";
 import authRoutes from "./routes/auth.js";
+import workspaceRoutes from "./routes/workspace.js";
 
 const app = express();
 const PORT = process.env.PORT || 5000;
@@ -31,9 +32,7 @@ app.use(
   })
 );
 
-app.use(express.json());
-
-app.use(express.json({ limit: "10kb" }));
+app.use(express.json({ limit: "1mb" }));
 
 app.use(
   session({
@@ -60,6 +59,7 @@ app.get("/api/health", (req, res) => {
 });
 
 app.use("/api/auth", authRoutes);
+app.use("/api/workspace", workspaceRoutes);
 
 app.get("/api/documents/:id/snapshots", async (req, res) => {
   const snapshots = await Snapshot.find({ documentId: req.params.id })

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useEditor, EditorContent } from "@tiptap/react";
 import StarterKit from "@tiptap/starter-kit";
 import {
@@ -16,41 +16,39 @@ import {
   FileText,
   Save,
   Pencil,
+  Download,
 } from "lucide-react";
 import "./DocumentEditor.css";
 
-function DocumentEditor({ document, onBack, onTitleChange }) {
-  const storageKey = `collab-doc-${document.id}`;
-
-  const [saveStatus, setSaveStatus] = useState("All changes saved");
+function DocumentEditor({ document, onBack, onSave }) {
+  const [saveStatus, setSaveStatus] = useState("Saved to database");
+  const [saving, setSaving] = useState(false);
   const [, setEditorVersion] = useState(0);
   const [renaming, setRenaming] = useState(false);
+  const [title, setTitle] = useState(document.title || "Untitled Document");
+  const autosaveTimerRef = useRef(null);
+  const saveDocumentRef = useRef(null);
+  const saveVersionRef = useRef(0);
+  const saveInProgressRef = useRef(false);
+  const saveAgainRef = useRef(false);
 
-  const [title, setTitle] = useState(() => {
-    try {
-      return (
-        localStorage.getItem(`${storageKey}-title`) ||
-        document.title ||
-        "Untitled Document"
-      );
-    } catch {
-      return document.title || "Untitled Document";
+  const scheduleSave = () => {
+    saveVersionRef.current += 1;
+    setSaveStatus("Unsaved changes");
+
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
     }
-  });
+
+    autosaveTimerRef.current = window.setTimeout(
+      () => saveDocumentRef.current?.(),
+      900
+    );
+  };
 
   const editor = useEditor({
     extensions: [StarterKit],
-
-    content: (() => {
-      try {
-        return (
-          localStorage.getItem(storageKey) ||
-          "<p>Start writing your ideas here...</p>"
-        );
-      } catch {
-        return "<p>Start writing your ideas here...</p>";
-      }
-    })(),
+    content: document.content || "<p>Start writing your ideas here...</p>",
 
     editorProps: {
       attributes: {
@@ -59,14 +57,8 @@ function DocumentEditor({ document, onBack, onTitleChange }) {
       },
     },
 
-    onUpdate: ({ editor }) => {
-      try {
-        localStorage.setItem(storageKey, editor.getHTML());
-        setSaveStatus("Unsaved changes");
-      } catch {
-        setSaveStatus("Unable to save locally");
-      }
-
+    onUpdate: () => {
+      scheduleSave();
       setEditorVersion((version) => version + 1);
     },
 
@@ -81,37 +73,122 @@ function DocumentEditor({ document, onBack, onTitleChange }) {
 
   const updateTitle = (value) => {
     setTitle(value);
-    onTitleChange?.(value);
-
-    try {
-      localStorage.setItem(`${storageKey}-title`, value);
-      setSaveStatus("Unsaved changes");
-    } catch {
-      setSaveStatus("Unable to save locally");
-    }
+    scheduleSave();
   };
 
-  const saveDocument = () => {
-    try {
-      const finalTitle = title.trim() || "Untitled Document";
+  const saveDocument = async () => {
+    if (saveInProgressRef.current) {
+      saveAgainRef.current = true;
+      return false;
+    }
 
+    if (autosaveTimerRef.current) {
+      window.clearTimeout(autosaveTimerRef.current);
+      autosaveTimerRef.current = null;
+    }
+
+    saveInProgressRef.current = true;
+    const versionBeingSaved = saveVersionRef.current;
+    const finalTitle = title.trim() || "Untitled Document";
+    setSaving(true);
+    setSaveStatus("Saving to database...");
+
+    try {
+      await onSave?.(finalTitle, editor?.getHTML() || "");
       setTitle(finalTitle);
-      localStorage.setItem(`${storageKey}-title`, finalTitle);
-
-      if (editor) {
-        localStorage.setItem(storageKey, editor.getHTML());
+      if (versionBeingSaved === saveVersionRef.current) {
+        setSaveStatus("Saved to database");
+      } else {
+        saveAgainRef.current = true;
+        setSaveStatus("Unsaved changes");
       }
+      return true;
+    } catch (error) {
+      console.error("Unable to save document:", error);
+      setSaveStatus("Save failed. Please try again.");
+      return false;
+    } finally {
+      saveInProgressRef.current = false;
+      setSaving(false);
 
-      onTitleChange?.(finalTitle);
-      setSaveStatus("All changes saved");
-    } catch {
-      setSaveStatus("Unable to save locally");
+      if (saveAgainRef.current) {
+        saveAgainRef.current = false;
+        if (autosaveTimerRef.current) {
+          window.clearTimeout(autosaveTimerRef.current);
+        }
+        autosaveTimerRef.current = window.setTimeout(
+          () => saveDocumentRef.current?.(),
+          300
+        );
+      }
     }
   };
 
-  const handleBack = () => {
-    saveDocument();
-    onBack?.();
+  useEffect(() => {
+    saveDocumentRef.current = saveDocument;
+  });
+
+  useEffect(() => {
+    const handleSaveShortcut = (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s") {
+        event.preventDefault();
+        saveDocumentRef.current?.();
+      }
+    };
+
+    window.addEventListener("keydown", handleSaveShortcut);
+    return () => {
+      window.removeEventListener("keydown", handleSaveShortcut);
+      if (autosaveTimerRef.current) {
+        window.clearTimeout(autosaveTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleBack = async () => {
+    if (await saveDocument()) onBack?.();
+  };
+
+  const exportDocument = () => {
+    const safeTitle =
+      title.trim().replace(/[&<>"']/g, (character) => {
+        const entities = {
+          "&": "&amp;",
+          "<": "&lt;",
+          ">": "&gt;",
+          "\"": "&quot;",
+          "'": "&#39;",
+        };
+        return entities[character];
+      }) || "Untitled Document";
+    const fileName =
+      Array.from(title.trim(), (character) =>
+        /[<>:"/\\|?*]/.test(character) || character.charCodeAt(0) < 32
+          ? "-"
+          : character
+      ).join("") || "Untitled Document";
+    const html = `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>${safeTitle}</title>
+  <style>body{max-width:760px;margin:48px auto;padding:0 24px;font:16px/1.7 Arial,sans-serif;color:#253128}h1,h2,h3{line-height:1.3}blockquote{border-left:3px solid #5d9567;padding-left:16px;color:#657367}</style>
+</head>
+<body>
+  <h1>${safeTitle}</h1>
+  ${editor?.getHTML() || ""}
+</body>
+</html>`;
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const link = window.document.createElement("a");
+    link.href = url;
+    link.download = `${fileName}.html`;
+    window.document.body.appendChild(link);
+    link.click();
+    link.remove();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   if (!editor) {
@@ -160,18 +237,36 @@ function DocumentEditor({ document, onBack, onTitleChange }) {
         </div>
 
         <div className="editor-topbar-actions">
-          <div className="editor-save-status">
-            <Check size={15} />
+          <div
+            className={`editor-save-status ${
+              saveStatus.startsWith("Save failed") ? "save-error" : ""
+            }`}
+            role="status"
+          >
+            {saveStatus === "Saved to database" && <Check size={15} />}
             <span>{saveStatus}</span>
           </div>
 
           <button
             type="button"
+            className="export-document-button"
+            onClick={exportDocument}
+            title="Download this document as HTML"
+          >
+            <Download size={16} />
+            <span>Export</span>
+          </button>
+
+          <button
+            type="button"
             className="save-document-button"
             onClick={saveDocument}
+            disabled={saving}
+            title="Save document (Ctrl+S)"
+            aria-keyshortcuts="Control+S Meta+S"
           >
             <Save size={16} />
-            <span>Save</span>
+            <span>{saving ? "Saving..." : "Save"}</span>
           </button>
         </div>
       </header>
@@ -192,11 +287,8 @@ function DocumentEditor({ document, onBack, onTitleChange }) {
 
                 if (event.key === "Escape") {
                   setRenaming(false);
-                  setTitle(
-                    localStorage.getItem(`${storageKey}-title`) ||
-                      document.title ||
-                      "Untitled Document"
-                  );
+                  setTitle(document.title || "Untitled Document");
+                  setSaveStatus("Unsaved changes");
                 }
               }}
               placeholder="Untitled Document"
@@ -311,8 +403,8 @@ function DocumentEditor({ document, onBack, onTitleChange }) {
         </div>
 
         <p className="editor-footer-note">
-          Your document is saved in this browser. Use Save to save your latest
-          changes, or Workspace to return to your documents.
+          Changes autosave to your workspace database. Press Ctrl+S to save
+          now, or Export to download an HTML copy.
         </p>
       </main>
     </div>
